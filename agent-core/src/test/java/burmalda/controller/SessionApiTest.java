@@ -97,7 +97,9 @@ class SessionApiTest {
             assertTrue(release.await(3, TimeUnit.SECONDS));
             return answer();
         });
-        var service = new SessionService(blockingGateway, "burmalda");
+        var service = new SessionService(new burmalda.service.AgentRunner(blockingGateway,
+                new burmalda.tools.ToolRegistry(List.of(), json),
+                new burmalda.skills.SkillRegistry(), "burmalda", 8, 16));
         String id = service.createSession().id();
         var pool = Executors.newSingleThreadExecutor();
         try {
@@ -127,7 +129,7 @@ class SessionApiTest {
         var systemPrompt = new org.springframework.core.io.ClassPathResource("prompts/AGENTS.md")
                 .getContentAsString(java.nio.charset.StandardCharsets.UTF_8).strip();
         assertFalse(systemPrompt.isBlank());
-        var systemMessage = new LlmMessage("system", systemPrompt);
+        var systemMessage = new LlmMessage("system", systemPrompt + "\n\n" + new burmalda.skills.SkillRegistry().catalog());
         assertEquals(List.of(systemMessage, new LlmMessage("user", "First")),
                 requests.getAllValues().get(0).messages());
         assertEquals(List.of(
@@ -147,4 +149,42 @@ class SessionApiTest {
         assertEquals(List.of(systemMessage, new LlmMessage("user", "Other chat")),
                 allRequests.getValue().messages());
     }
+    private static LlmResponse calls() {
+        return new LlmResponse(List.of(new LlmResponse.Choice(
+                new LlmResponse.AssistantMessage("assistant", "Загружу инструкцию", List.of(
+                        new ToolCall("c1", "function", new ToolCall.Function("load_skill", "{\"id\":\"study-quiz\"}")),
+                        new ToolCall("c2", "function", new ToolCall.Function("missing", "{}")))), "tool_calls")));
+    }
+
+    @Test void executesToolsAndKeepsContextAcrossTurns() throws Exception {
+        when(gateway.complete(any())).thenReturn(calls(), answer(), answer());
+        String path = "/sessions/" + createSession() + "/messages";
+        for (String content : List.of("Quiz", "Next"))
+            mvc.perform(post(path).contentType("application/json")
+                    .content(json.writeValueAsString(java.util.Map.of("content", content))))
+                    .andExpect(status().isOk());
+        var requests = org.mockito.ArgumentCaptor.forClass(LlmRequest.class);
+        verify(gateway, times(3)).complete(requests.capture());
+        var afterTools = requests.getAllValues().get(1);
+        assertEquals("load_skill", afterTools.tools().get(0).function().name());
+        assertEquals("c1", afterTools.messages().get(3).toolCallId());
+        assertTrue(afterTools.messages().get(3).content().contains("задавай по одному"));
+        assertEquals("c2", afterTools.messages().get(4).toolCallId());
+        assertTrue(afterTools.messages().get(4).content().contains("Unknown tool"));
+        assertEquals(afterTools.messages(), requests.getValue().messages().subList(0, 5));
+        mvc.perform(get(path)).andExpect(jsonPath("$.length()").value(4));
+    }
+
+    @Test void stopsLoopAndReleasesSessionAfterLimit() throws Exception {
+        when(gateway.complete(any())).thenReturn(calls());
+        String path = "/sessions/" + createSession() + "/messages";
+        mvc.perform(post(path).contentType("application/json").content("{\"content\":\"Loop\"}"))
+                .andExpect(status().isBadGateway());
+        verify(gateway, times(9)).complete(any());
+        mvc.perform(get(path)).andExpect(jsonPath("$.length()").value(0));
+        when(gateway.complete(any())).thenReturn(answer());
+        mvc.perform(post(path).contentType("application/json").content("{\"content\":\"Retry\"}"))
+                .andExpect(status().isOk());
+    }
+
 }

@@ -23,6 +23,8 @@ services:
       LITELLM_MASTER_KEY: ${LITELLM_MASTER_KEY:?Set LITELLM_MASTER_KEY in .env (see README)}
       LLM_MODEL: ${LLM_MODEL:-burmalda}
       LLM_TIMEOUT_SECONDS: ${LLM_TIMEOUT_SECONDS:-120}
+      AGENT_MAX_TOOL_ROUNDS: ${AGENT_MAX_TOOL_ROUNDS:-8}
+      AGENT_MAX_CALLS_PER_ROUND: ${AGENT_MAX_CALLS_PER_ROUND:-16}
     depends_on:
       - litellm
     restart: unless-stopped

@@ -52,10 +52,8 @@ public class LlmGatewayClient {
             if (result == null || result.choices() == null || result.choices().isEmpty()
                     || result.choices().get(0) == null || result.choices().get(0).message() == null
                     || !"assistant".equals(result.choices().get(0).message().role())
-                    || result.choices().get(0).message().content() == null
-                    || result.choices().get(0).message().content().isBlank()
-                    || !"stop".equals(result.choices().get(0).finishReason())) {
-                throw new ResponseStatusException(BAD_GATEWAY, "LLM gateway did not return a complete text answer");
+                    || !validChoice(result.choices().get(0))) {
+                throw new ResponseStatusException(BAD_GATEWAY, "LLM gateway returned an incomplete or invalid answer");
             }
             return result;
         } catch (HttpTimeoutException exception) {
@@ -69,4 +67,19 @@ public class LlmGatewayClient {
             throw new ResponseStatusException(SERVICE_UNAVAILABLE, "LLM request interrupted");
         }
     }
+    static boolean validChoice(LlmResponse.Choice choice) {
+        var message = choice.message();
+        if (!message.hasToolCalls()) return "stop".equals(choice.finishReason())
+                && message.content() != null && !message.content().isBlank();
+        if (!"tool_calls".equals(choice.finishReason()) && !"stop".equals(choice.finishReason())) return false;
+        var ids = new java.util.HashSet<String>();
+        for (var call : message.toolCalls()) {
+            if (call == null || call.id() == null || call.id().isBlank() || !ids.add(call.id())
+                    || !"function".equals(call.type()) || call.function() == null
+                    || call.function().name() == null || call.function().name().isBlank()
+                    || call.function().arguments() == null) return false;
+        }
+        return true;
+    }
+
 }

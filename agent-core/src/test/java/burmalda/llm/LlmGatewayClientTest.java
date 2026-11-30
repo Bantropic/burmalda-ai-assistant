@@ -117,4 +117,14 @@ class LlmGatewayClientTest {
         assertEquals(503, error.getStatusCode().value());
         assertNull(body.get());
     }
+    @Test void acceptsToolCallsAndRejectsBrokenCallIds() {
+        response = """
+                {"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","content":null,
+                "tool_calls":[{"id":"c1","type":"function","function":{"name":"load_skill","arguments":"{}"}}]}}]}
+                """;
+        assertTrue(client().complete(request()).choices().get(0).message().hasToolCalls());
+        response = response.replace("\"id\":\"c1\"", "\"id\":\"\"");
+        assertThrows(ResponseStatusException.class, () -> client().complete(request()));
+    }
+
 }

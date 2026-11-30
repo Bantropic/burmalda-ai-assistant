@@ -1,16 +1,11 @@
 package burmalda.service;
 
-import burmalda.llm.LlmGatewayClient;
-import burmalda.llm.LlmRequestBuilder;
+import burmalda.llm.LlmMessage;
 import burmalda.model.Session;
 import burmalda.model.Message;
 
-import org.springframework.beans.factory.annotation.Value;
-import org.springframework.core.io.ClassPathResource;
 import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
-import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 import static org.springframework.http.HttpStatus.*;
@@ -18,17 +13,9 @@ import static org.springframework.http.HttpStatus.*;
 @Service
 public class SessionService {
     private final Map<String, Chat> chats = new LinkedHashMap<>();
-    private final LlmGatewayClient gateway;
-    private final String model;
-    private final String systemPrompt;
+    private final AgentRunner agent;
 
-    public SessionService(LlmGatewayClient gateway, @Value("${llm.model}") String model) throws IOException {
-        this.gateway = gateway;
-        this.model = model;
-        this.systemPrompt = new ClassPathResource("prompts/AGENTS.md")
-                .getContentAsString(StandardCharsets.UTF_8).strip();
-        if (systemPrompt.isBlank()) throw new IllegalStateException("System prompt is required");
-    }
+    public SessionService(AgentRunner agent) { this.agent = agent; }
 
     public synchronized List<Session> getSessions() {
         return chats.values().stream().map(chat -> chat.session).toList();
@@ -54,15 +41,11 @@ public class SessionService {
         }
         try {
             var userMessage = Message.create("user", content);
-            var builder = new LlmRequestBuilder(model).addMessage("system", systemPrompt);
-            synchronized (chat.messages) {
-                for (var message : chat.messages) {
-                    builder.addMessage(message.role(), message.content());
-                }
-            }
-            var request = builder.addMessage("user", content).build();
-            var response = gateway.complete(request);
-            var answer = Message.create("assistant", response.choices().get(0).message().content());
+            var context = new ArrayList<>(chat.context);
+            context.add(new LlmMessage("user", content));
+            var answer = Message.create("assistant", agent.run(context));
+            chat.context.clear();
+            chat.context.addAll(context);
             synchronized (chat.messages) {
                 chat.messages.addAll(List.of(userMessage, answer));
             }
@@ -81,6 +64,7 @@ public class SessionService {
     private static class Chat {
         final Session session;
         final List<Message> messages = new ArrayList<>();
+        final List<LlmMessage> context = new ArrayList<>();
         final AtomicBoolean busy = new AtomicBoolean();
 
         Chat(Session session) {
