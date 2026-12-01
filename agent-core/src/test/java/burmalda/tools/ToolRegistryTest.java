@@ -6,6 +6,11 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
 
 class ToolRegistryTest {
+    private static burmalda.observability.AgentTelemetry telemetry() {
+        return new burmalda.observability.AgentTelemetry(io.opentelemetry.api.OpenTelemetry.noop(),
+                new ObjectMapper(), 262144);
+    }
+
     record Params(@ToolParam(description = "Count") int count,
                   @ToolParam(description = "Label", required = false) String label) {}
     static class Example implements AgentTool<Params> {
@@ -15,7 +20,7 @@ class ToolRegistryTest {
         public String execute(Params p) { return "count=" + p.count(); }
     }
     @Test void buildsSchemaAndDispatchesTypedArguments() {
-        var registry = new ToolRegistry(List.of(new Example()), new ObjectMapper());
+        var registry = new ToolRegistry(List.of(new Example()), new ObjectMapper(), telemetry());
         var schema = registry.definitions().get(0).function().parameters();
         assertEquals("integer", schema.at("/properties/count/type").asText());
         assertEquals("count", schema.at("/required/0").asText());
@@ -27,6 +32,6 @@ class ToolRegistryTest {
         }
         assertTrue(registry.execute("missing", "{}").contains("Unknown tool"));
         assertThrows(IllegalArgumentException.class,
-                () -> new ToolRegistry(List.of(new Example(), new Example()), new ObjectMapper()));
+                () -> new ToolRegistry(List.of(new Example(), new Example()), new ObjectMapper(), telemetry()));
     }
 }

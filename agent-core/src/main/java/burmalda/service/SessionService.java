@@ -1,6 +1,7 @@
 package burmalda.service;
 
 import burmalda.llm.LlmMessage;
+import burmalda.observability.AgentTelemetry;
 import burmalda.model.Session;
 import burmalda.model.Message;
 
@@ -16,8 +17,12 @@ import static org.springframework.http.HttpStatus.*;
 public class SessionService {
     private final Map<String, Chat> chats = new LinkedHashMap<>();
     private final AgentRunner agent;
+    private final AgentTelemetry telemetry;
 
-    public SessionService(AgentRunner agent) { this.agent = agent; }
+    public SessionService(AgentRunner agent, AgentTelemetry telemetry) {
+        this.agent = agent;
+        this.telemetry = telemetry;
+    }
 
     public synchronized List<Session> getSessions() {
         return chats.values().stream().map(chat -> chat.session).toList();
@@ -42,16 +47,22 @@ public class SessionService {
             throw new ResponseStatusException(CONFLICT, "Agent is already running in this session");
         }
         try {
-            var userMessage = Message.create("user", content);
-            var context = new ArrayList<>(chat.context);
-            context.add(new LlmMessage("user", content));
-            var answer = Message.create("assistant", agent.run(context));
-            chat.context.clear();
-            chat.context.addAll(context);
-            synchronized (chat.messages) {
-                chat.messages.addAll(List.of(userMessage, answer));
-            }
-            return answer;
+            return telemetry.observe("agent.turn", "AGENT", observation -> {
+                var userMessage = Message.create("user", content);
+                observation.text("session.id", id);
+                observation.text("burmalda.message_id", userMessage.id());
+                observation.input(content, false);
+                var context = new ArrayList<>(chat.context);
+                context.add(new LlmMessage("user", content));
+                var answer = Message.create("assistant", agent.run(context));
+                chat.context.clear();
+                chat.context.addAll(context);
+                synchronized (chat.messages) {
+                    chat.messages.addAll(List.of(userMessage, answer));
+                }
+                observation.output(answer.content(), false);
+                return answer;
+            });
         } finally {
             chat.busy.set(false);
         }

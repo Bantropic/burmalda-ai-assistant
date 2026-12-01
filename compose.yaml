@@ -1,4 +1,20 @@
 services:
+  phoenix:
+    profiles: [observability]
+    image: arizephoenix/phoenix:22.1.0
+    environment:
+      PHOENIX_HOST: 0.0.0.0
+      PHOENIX_ENABLE_AUTH: "false"
+      PHOENIX_WORKING_DIR: /data
+      PHOENIX_SQL_DATABASE_URL: sqlite:////data/phoenix.db
+      PHOENIX_ALLOW_EXTERNAL_RESOURCES: "false"
+      PHOENIX_DISABLE_MODEL_COST_AUTO_UPDATE: "true"
+    volumes:
+      - phoenix-data:/data
+    ports:
+      - "127.0.0.1:${PHOENIX_PORT:-6006}:6006"
+    restart: unless-stopped
+
   litellm:
     image: ghcr.io/berriai/litellm:main-stable
     volumes:
@@ -23,6 +39,10 @@ services:
       LITELLM_MASTER_KEY: ${LITELLM_MASTER_KEY:?Set LITELLM_MASTER_KEY in .env (see README)}
       LLM_MODEL: ${LLM_MODEL:-burmalda}
       LLM_TIMEOUT_SECONDS: ${LLM_TIMEOUT_SECONDS:-120}
+      OBSERVABILITY_ENABLED: ${OBSERVABILITY_ENABLED:-false}
+      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://phoenix:6006/v1/traces
+      PHOENIX_PROJECT_NAME: ${PHOENIX_PROJECT_NAME:-burmalda}
+      OBSERVABILITY_MAX_CONTENT_CHARS: ${OBSERVABILITY_MAX_CONTENT_CHARS:-262144}
       AGENT_MAX_TOOL_ROUNDS: ${AGENT_MAX_TOOL_ROUNDS:-8}
       AGENT_MAX_CALLS_PER_ROUND: ${AGENT_MAX_CALLS_PER_ROUND:-16}
     depends_on:
@@ -62,3 +82,6 @@ services:
 
 # Сервисы из этого Compose-файла находятся в общей сети по умолчанию.
 # Nginx определяет адрес сервиса бэкенда при поступлении API-запроса.
+
+volumes:
+  phoenix-data:

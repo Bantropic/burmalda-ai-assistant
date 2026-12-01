@@ -12,6 +12,11 @@ import java.util.concurrent.atomic.AtomicReference;
 import static org.junit.jupiter.api.Assertions.*;
 
 class LlmGatewayClientTest {
+    private static burmalda.observability.AgentTelemetry telemetry() {
+        return new burmalda.observability.AgentTelemetry(io.opentelemetry.api.OpenTelemetry.noop(),
+                new ObjectMapper(), 262144);
+    }
+
     private final ObjectMapper json = new ObjectMapper();
     private HttpServer server;
     private ExecutorService executor;
@@ -60,7 +65,7 @@ class LlmGatewayClientTest {
     }
 
     private LlmGatewayClient client() {
-        return new LlmGatewayClient(json, baseUrl, "test-key", 1);
+        return new LlmGatewayClient(json, baseUrl, "test-key", 1, telemetry());
     }
 
     private LlmRequest request() {
@@ -112,7 +117,7 @@ class LlmGatewayClientTest {
     }
 
     @Test void missingKeyDoesNotSendRequest() {
-        var client = new LlmGatewayClient(json, baseUrl, "", 1);
+        var client = new LlmGatewayClient(json, baseUrl, "", 1, telemetry());
         var error = assertThrows(ResponseStatusException.class, () -> client.complete(request()));
         assertEquals(503, error.getStatusCode().value());
         assertNull(body.get());

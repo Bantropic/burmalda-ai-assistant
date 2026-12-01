@@ -124,10 +124,15 @@ docker compose --profile telegram up --build -d
 
 Web: http://localhost:3000. API: http://localhost:8080.
 
+#### Backend + Web + LiteLLM + Telegram + Telemetry
+```sh
+docker compose --profile telegram --profile observability up --build -d
+```
+
 ## Перезапуск всего проекта
 
 ```sh
-docker compose --profile telegram down
+docker compose --profile telegram --profile observability down
 docker compose --profile telegram up --build -d
 ```
 
@@ -146,16 +151,7 @@ docker compose up --build --force-recreate --no-deps -d backend
 ## Остановка
 
 ```sh
-docker compose --profile telegram down
-```
-
-## Backend без Docker
-
-Нужны JDK 17+ и Maven, работающие LiteLLM и Ollama. Перед запуском экспортируйте `LITELLM_MASTER_KEY` из своего `.env` в окружение процесса: Spring не читает `.env` автоматически. Адрес шлюза по умолчанию — `http://localhost:4000/v1`; для другого адреса задайте `LLM_BASE_URL`.
-
-```sh
-mvn -f agent-core/pom.xml package
-java -jar agent-core/target/agent-core-1.0-SNAPSHOT.jar
+docker compose --profile telegram --profile observability down
 ```
 
 ## Скиллы и локальные инструменты
@@ -212,3 +208,39 @@ MCP пока не подключён.
 Клиенты получают только сообщения пользователя и итоговые ответы. При ошибке всего
 хода его история не сохраняется; выполненные внешние действия не откатываются,
 поэтому тулзы с побочными эффектами должны учитывать возможный повтор запроса.
+
+## Наблюдаемость
+
+Установите `OBSERVABILITY_ENABLED=true` в `.env`, затем запустите:
+
+```sh
+docker compose --profile observability up --build -d
+# Вместе с Telegram:
+docker compose --profile observability --profile telegram up --build -d
+```
+
+Откройте http://localhost:6006 → проект `burmalda`. После сообщения в чат появится
+трассировка `agent.turn`: запросы к шлюзу `llm.chat` и исполнения `tool.<имя>`.
+По `session.id` можно найти все ходы одного чата. Экспорт идёт в фоне, поэтому
+завершённые операции появляются с небольшой задержкой.
+
+В трассировке сохраняются тексты пользователя, системный промпт, история, схемы
+инструментов, загруженные скиллы, аргументы/результаты тулзов, JSON ответов шлюза
+и `reasoning_content`, если оно пришло. Вызовы связаны через `tool_call.id`.
+Видны длительность, HTTP-статус, ошибки тулзов и всего хода. Reasoning не попадает
+в историю клиентов. Заголовки авторизации не записываются.
+
+Phoenix доступен только на localhost, без входа; содержимое диалогов хранится
+в Docker volume `phoenix-data` и сохраняется после перезапуска. `down -v` удалит его.
+Ограничение на одно текстовое поле — `OBSERVABILITY_MAX_CONTENT_CHARS` (262144
+символа по умолчанию); обрезка отмечается атрибутами `.truncated` и `.original_length`.
+JSON в обрезанном поле может быть неполным. При большом числе сообщений/тулзов
+структурированные атрибуты ограничены 2048 на span; полное тело хранится отдельно
+в `input.value` / `output.value` с указанным ограничением длины.
+
+Для отключения установите `OBSERVABILITY_ENABLED=false` и пересоздайте backend:
+
+```sh
+docker compose up --build --force-recreate --no-deps -d backend
+docker compose --profile observability stop phoenix
+```

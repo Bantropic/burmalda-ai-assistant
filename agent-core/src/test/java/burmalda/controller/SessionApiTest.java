@@ -23,6 +23,11 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @SpringBootTest
 @AutoConfigureMockMvc
 class SessionApiTest {
+    private static burmalda.observability.AgentTelemetry telemetry() {
+        return new burmalda.observability.AgentTelemetry(io.opentelemetry.api.OpenTelemetry.noop(),
+                new ObjectMapper(), 262144);
+    }
+
     @Autowired MockMvc mvc;
     @Autowired ObjectMapper json;
     @MockitoBean LlmGatewayClient gateway;
@@ -98,8 +103,8 @@ class SessionApiTest {
             return answer();
         });
         var service = new SessionService(new burmalda.service.AgentRunner(blockingGateway,
-                new burmalda.tools.ToolRegistry(List.of(), json),
-                new burmalda.skills.SkillRegistry(), "burmalda", 8, 16));
+                new burmalda.tools.ToolRegistry(List.of(), json, telemetry()),
+                new burmalda.skills.SkillRegistry(), "burmalda", 8, 16), telemetry());
         String id = service.createSession().id();
         var pool = Executors.newSingleThreadExecutor();
         try {

@@ -53,7 +53,7 @@ public class AgentRunner {
                 throw new ResponseStatusException(BAD_GATEWAY, "Agent tool call limit exceeded");
             context.add(new LlmMessage("assistant", answer.content(), answer.toolCalls(), null));
             for (var call : answer.toolCalls()) {
-                String result = tools.execute(call.function().name(), call.function().arguments());
+                String result = tools.execute(call.function().name(), call.function().arguments(), call.id());
                 context.add(new LlmMessage("tool", result, null, call.id()));
             }
         }
