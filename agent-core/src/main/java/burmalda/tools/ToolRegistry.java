@@ -1,6 +1,9 @@
 package burmalda.tools;
 
 import com.fasterxml.jackson.databind.*;
+import burmalda.observability.AgentTelemetry;
+import io.opentelemetry.api.trace.Span;
+import io.opentelemetry.api.trace.StatusCode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
@@ -11,9 +14,11 @@ public class ToolRegistry {
     private final Map<String, AgentTool<?>> tools = new TreeMap<>();
     private final List<ToolDefinition> definitions;
     private final ObjectMapper json;
+    private final AgentTelemetry telemetry;
 
-    public ToolRegistry(List<AgentTool<?>> discovered, ObjectMapper json) {
+    public ToolRegistry(List<AgentTool<?>> discovered, ObjectMapper json, AgentTelemetry telemetry) {
         this.json = json;
+        this.telemetry = telemetry;
         var definitions = new ArrayList<ToolDefinition>();
         for (var tool : discovered) {
             if (!tool.name().matches("[a-zA-Z0-9_-]{1,64}") || tool.description().isBlank())
@@ -32,6 +37,22 @@ public class ToolRegistry {
     public List<ToolDefinition> definitions() { return definitions; }
 
     public String execute(String name, String arguments) {
+        return execute(name, arguments, null);
+    }
+
+    public String execute(String name, String arguments, String callId) {
+        return telemetry.observe("tool." + name, "TOOL", observation -> {
+            observation.text("tool.name", name);
+            observation.text("tool_call.id", callId);
+            observation.text("tool.parameters", arguments);
+            observation.input(arguments, true);
+            String result = executeInternal(name, arguments);
+            observation.output(result, false);
+            return result;
+        });
+    }
+
+    private String executeInternal(String name, String arguments) {
         var tool = tools.get(name);
         if (tool == null) return error("Unknown tool: " + name);
         try {
@@ -52,6 +73,7 @@ public class ToolRegistry {
     }
 
     private String error(String message) {
+        Span.current().setStatus(StatusCode.ERROR, message);
         return json.createObjectNode().put("error", message).toString();
     }
 
