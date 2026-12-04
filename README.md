@@ -244,3 +244,50 @@ JSON в обрезанном поле может быть неполным. Пр
 docker compose up --build --force-recreate --no-deps -d backend
 docker compose --profile observability stop phoenix
 ```
+
+## Дополнения в .env  
+Зайди в Google Cloud Console https://console.cloud.google.com/?spm=a2ty_o01.29997173.0.0.789cc921FuYptF
+Создай новый проект (или выбери существующий)  
+Включи API:  
+Google Calendar API  
+Google Sheets API  
+Перейди в Credentials -> Create Credentials -> OAuth client ID  
+Тип приложения: Desktop app  
+Скопируй Client ID и Client Secret в .env  
+
+В https://console.cloud.google.com/apis/credentials/consent
+Audience -> Add Test User
+
+Получить refresh token  
+`curl -X POST https://oauth2.googleapis.com/token \
+  -d client_id=YOUR_CLIENT_ID \
+  -d client_secret=YOUR_CLIENT_SECRET \
+  -d code=AUTHORIZATION_CODE \
+  -d grant_type=authorization_code \
+  -d redirect_uri=urn:ietf:wg:oauth:2.0:oob`  
+```sh
+$body = @{
+client_id     = "YOUR_CLIENT_ID"
+client_secret = "YOUR_CLIENT_SECRET"
+code          = "AUTHORIZATION_CODE"
+grant_type    = "authorization_code"
+redirect_uri  = "urn:ietf:wg:oauth:2.0:oob"
+}
+
+Invoke-RestMethod -Uri "https://oauth2.googleapis.com/token" `
+                  -Method Post `
+-Body $body
+```
+
+Authorization id получать в https://accounts.google.com/o/oauth2/v2/auth?client_id=CLIENT_ID&redirect_uri=urn:ietf:wg:oauth:2.0:oob&response_type=code&scope=https://www.googleapis.com/auth/calendar%20https://www.googleapis.com/auth/spreadsheets&access_type=offline&prompt=consent
+
+
+Из корня проекта  
+`git clone https://github.com/Raleose/ozon-customer-mcp.git ./ozon-customer-mcp`  
+  
+Собрать образ  
+```sh
+cd ./ozon-customer-mcp  
+docker build -t ozon-customer-mcp:latest .  
+cd ..  
+```
