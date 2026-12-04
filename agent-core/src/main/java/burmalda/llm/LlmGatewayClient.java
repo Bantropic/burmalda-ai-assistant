@@ -20,6 +20,7 @@ public class LlmGatewayClient {
     private final ObjectMapper json;
     private final HttpClient http;
     private final URI endpoint;
+    private final URI tokenCounterEndpoint;
     private final String apiKey;
     private final Duration timeout;
 
@@ -38,6 +39,8 @@ public class LlmGatewayClient {
         this.telemetry = telemetry;
         this.json = json;
         this.endpoint = URI.create(baseUrl.replaceAll("/+$", "") + "/chat/completions");
+        this.tokenCounterEndpoint = URI.create(baseUrl.replaceAll("/+$", "").replaceFirst("/v1$", "")
+                + "/utils/token_counter");
         this.apiKey = apiKey;
         this.timeout = Duration.ofSeconds(timeoutSeconds);
         this.http = http;
@@ -48,19 +51,10 @@ public class LlmGatewayClient {
     }
 
     private LlmResponse complete(LlmRequest request, AgentTelemetry.Observation observation) {
-        if (apiKey.isBlank()) {
-            throw new ResponseStatusException(SERVICE_UNAVAILABLE, "LLM gateway key is not configured");
-        }
         try {
             String body = json.writeValueAsString(request);
             observation.request(body);
-            var httpRequest = HttpRequest.newBuilder(endpoint)
-                    .timeout(timeout)
-                    .header("Authorization", "Bearer " + apiKey)
-                    .header("Content-Type", "application/json")
-                    .POST(HttpRequest.BodyPublishers.ofString(body))
-                    .build();
-            var response = http.send(httpRequest, HttpResponse.BodyHandlers.ofString());
+            var response = post(endpoint, body);
             observation.number("http.response.status_code", response.statusCode());
             observation.response(response.body());
             if (response.statusCode() < 200 || response.statusCode() >= 300) {
@@ -75,10 +69,44 @@ public class LlmGatewayClient {
                 throw new ResponseStatusException(BAD_GATEWAY, "LLM gateway returned an incomplete or invalid answer");
             }
             return result;
-        } catch (HttpTimeoutException exception) {
-            throw new ResponseStatusException(GATEWAY_TIMEOUT, "LLM gateway timed out");
         } catch (JsonProcessingException exception) {
             throw new ResponseStatusException(BAD_GATEWAY, "Invalid LLM gateway JSON");
+        }
+    }
+
+    public long countTokens(LlmRequest request) {
+        try {
+            var input = json.valueToTree(request);
+            var payload = json.createObjectNode();
+            payload.set("model", input.get("model"));
+            payload.set("messages", input.get("messages"));
+            if (input.has("tools")) payload.set("tools", input.get("tools"));
+            var response = post(tokenCounterEndpoint, json.writeValueAsString(payload));
+            if (response.statusCode() / 100 != 2)
+                throw new ResponseStatusException(BAD_GATEWAY, "Token counter returned HTTP " + response.statusCode());
+            var root = json.readTree(response.body());
+            var count = root == null ? null : root.get("total_tokens");
+            if (count == null || !count.isIntegralNumber() || !count.canConvertToLong() || count.longValue() < 0)
+                throw new ResponseStatusException(BAD_GATEWAY, "Invalid token counter response");
+            return count.longValue();
+        } catch (JsonProcessingException exception) {
+            throw new ResponseStatusException(BAD_GATEWAY, "Invalid token counter JSON");
+        }
+    }
+
+    private HttpResponse<String> post(URI uri, String body) {
+        if (apiKey.isBlank())
+            throw new ResponseStatusException(SERVICE_UNAVAILABLE, "LLM gateway key is not configured");
+        try {
+            var httpRequest = HttpRequest.newBuilder(uri)
+                    .timeout(timeout)
+                    .header("Authorization", "Bearer " + apiKey)
+                    .header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString(body))
+                    .build();
+            return http.send(httpRequest, HttpResponse.BodyHandlers.ofString());
+        } catch (HttpTimeoutException exception) {
+            throw new ResponseStatusException(GATEWAY_TIMEOUT, "LLM gateway timed out");
         } catch (IOException exception) {
             throw new ResponseStatusException(BAD_GATEWAY, "LLM gateway is unavailable");
         } catch (InterruptedException exception) {

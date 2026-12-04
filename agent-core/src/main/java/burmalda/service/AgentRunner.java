@@ -20,17 +20,26 @@ public class AgentRunner {
     private final String systemPrompt;
     private final int maxToolRounds;
     private final int maxCallsPerRound;
+    private final int inputBudget;
+    private final int maxOutputTokens;
 
     public AgentRunner(LlmGatewayClient gateway, ToolRegistry tools, SkillRegistry skills,
-            @Value("${llm.model}") String model,
-            @Value("${agent.max-tool-rounds:8}") int maxToolRounds,
-            @Value("${agent.max-calls-per-round:16}") int maxCallsPerRound) throws IOException {
+                       @Value("${llm.model}") String model,
+                       @Value("${agent.max-tool-rounds:8}") int maxToolRounds,
+                       @Value("${agent.max-calls-per-round:16}") int maxCallsPerRound,
+                       @Value("${agent.context-window}") int contextWindow,
+                       @Value("${agent.max-output-tokens}") int maxOutputTokens,
+                       @Value("${agent.safety-margin}") int safetyMargin) throws IOException {
         if (maxToolRounds < 1 || maxCallsPerRound < 1) throw new IllegalArgumentException("Agent limits must be positive");
         this.gateway = gateway;
         this.tools = tools;
         this.model = model;
         this.maxToolRounds = maxToolRounds;
         this.maxCallsPerRound = maxCallsPerRound;
+        if (maxOutputTokens <= 0 || safetyMargin < 0 || contextWindow <= (long) maxOutputTokens + safetyMargin)
+            throw new IllegalArgumentException("Invalid context window, output limit or safety margin");
+        this.inputBudget = contextWindow - maxOutputTokens - safetyMargin;
+        this.maxOutputTokens = maxOutputTokens;
         String prompt = new ClassPathResource("prompts/AGENTS.md")
                 .getContentAsString(StandardCharsets.UTF_8).strip();
         if (prompt.isBlank()) throw new IllegalStateException("System prompt is required");
@@ -43,7 +52,11 @@ public class AgentRunner {
             var messages = new ArrayList<LlmMessage>();
             messages.add(new LlmMessage("system", systemPrompt));
             messages.addAll(context);
-            var response = gateway.complete(new LlmRequest(model, messages, false, tools.definitions()));
+            var request = new LlmRequest(model, messages, false, tools.definitions(), maxOutputTokens);
+            long inputTokens = gateway.countTokens(request);
+            if (inputTokens > inputBudget)
+                throw new ContextWindowExceededException();
+            var response = gateway.complete(request);
             var answer = response.choices().get(0).message();
             if (!answer.hasToolCalls()) {
                 context.add(new LlmMessage("assistant", answer.content()));
