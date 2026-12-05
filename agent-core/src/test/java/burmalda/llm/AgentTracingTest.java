@@ -53,6 +53,13 @@ class AgentTracingTest {
         when(http.send(any(HttpRequest.class), org.mockito.ArgumentMatchers.<HttpResponse.BodyHandler<String>>any()))
                 .thenAnswer(invocation -> {
                     HttpRequest request = invocation.getArgument(0);
+                    if (request.uri().getPath().equals("/utils/token_counter")) {
+                        @SuppressWarnings("unchecked")
+                        HttpResponse<String> count = mock(HttpResponse.class);
+                        when(count.statusCode()).thenReturn(200);
+                        when(count.body()).thenReturn("{\"total_tokens\":20}");
+                        return count;
+                    }
                     var bytes = new ByteArrayOutputStream();
                     request.bodyPublisher().orElseThrow().subscribe(new Flow.Subscriber<ByteBuffer>() {
                         public void onSubscribe(Flow.Subscription subscription) { subscription.request(Long.MAX_VALUE); }
@@ -82,7 +89,7 @@ class AgentTracingTest {
         var tools = new ToolRegistry(List.of(new LoadSkillTool(skills)), json, tracing);
         var gateway = new LlmGatewayClient(json, "http://gateway.test",
                 "secret-api-key", 1, tracing, http);
-        return new SessionService(new AgentRunner(gateway, tools, skills, "burmalda", 2, 4), tracing);
+        return new SessionService(new AgentRunner(gateway, tools, skills, "burmalda", 2, 4, 16384, 1500, 900), tracing);
     }
 
     private static String attr(SpanData span, String name) {

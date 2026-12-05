@@ -54,9 +54,14 @@ public class SessionService {
                 observation.input(content, false);
                 var context = new ArrayList<>(chat.context);
                 context.add(new LlmMessage("user", content));
-                var answer = Message.create("assistant", agent.run(context));
-                chat.context.clear();
-                chat.context.addAll(context);
+                Message answer;
+                try {
+                    answer = Message.create("assistant", agent.run(context));
+                    chat.context.clear();
+                    chat.context.addAll(context);
+                } catch (ContextWindowExceededException overflow) {
+                    answer = Message.create("assistant", overflow.getMessage());
+                }
                 synchronized (chat.messages) {
                     chat.messages.addAll(List.of(userMessage, answer));
                 }

@@ -50,6 +50,39 @@ class SessionApiTest {
         return json.readTree(response).get("id").asText();
     }
 
+    @Test void rejectsOversizeInputAndKeepsLastSuccessfulContext() throws Exception {
+        when(gateway.countTokens(any())).thenReturn(13984L, 13985L, 12L);
+        var path = "/sessions/" + createSession() + "/messages";
+        for (String text : List.of("First", "Too long", "Next")) {
+            mvc.perform(post(path).contentType("application/json")
+                    .content(json.writeValueAsString(java.util.Map.of("content", text))))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.content").value(text.equals("Too long")
+                            ? "Контекст переполнен" : "Привет от модели"));
+        }
+        var requests = org.mockito.ArgumentCaptor.forClass(LlmRequest.class);
+        verify(gateway, times(2)).complete(requests.capture());
+        var next = requests.getValue();
+        assertEquals(1500, next.maxTokens().intValue());
+        assertEquals(List.of("First", "Привет от модели", "Next"),
+                next.messages().stream().skip(1).map(LlmMessage::content).toList());
+        mvc.perform(get(path)).andExpect(jsonPath("$.length()").value(6))
+                .andExpect(jsonPath("$[3].content").value("Контекст переполнен"));
+    }
+
+    @Test void rechecksBudgetAfterToolResults() throws Exception {
+        when(gateway.countTokens(any())).thenReturn(30L, 14000L);
+        when(gateway.complete(any())).thenReturn(calls());
+        var path = "/sessions/" + createSession() + "/messages";
+        mvc.perform(post(path).contentType("application/json").content("{\"content\":\"Quiz\"}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.content").value("Контекст переполнен"));
+        var counted = org.mockito.ArgumentCaptor.forClass(LlmRequest.class);
+        verify(gateway, times(2)).countTokens(counted.capture());
+        assertEquals(2L, counted.getValue().messages().stream().filter(m -> m.role().equals("tool")).count());
+        verify(gateway).complete(counted.getAllValues().get(0));
+        verify(gateway, times(1)).complete(any());
+    }
+
     @Test void conversationAndIsolation() throws Exception {
         String path = "/sessions/" + createSession() + "/messages";
         String other = "/sessions/" + createSession() + "/messages";
@@ -104,7 +137,7 @@ class SessionApiTest {
         });
         var service = new SessionService(new burmalda.service.AgentRunner(blockingGateway,
                 new burmalda.tools.ToolRegistry(List.of(), json, telemetry()),
-                new burmalda.skills.SkillRegistry(), "burmalda", 8, 16), telemetry());
+                new burmalda.skills.SkillRegistry(), "burmalda", 8, 16, 16384, 1500, 900), telemetry());
         String id = service.createSession().id();
         var pool = Executors.newSingleThreadExecutor();
         try {

@@ -37,7 +37,7 @@ class LlmGatewayClientTest {
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         executor = Executors.newCachedThreadPool();
         server.setExecutor(executor);
-        server.createContext("/v1/chat/completions", exchange -> {
+        com.sun.net.httpserver.HttpHandler handler = exchange -> {
             try {
                 body.set(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
                 auth.set(exchange.getRequestHeaders().getFirst("Authorization"));
@@ -53,7 +53,9 @@ class LlmGatewayClientTest {
             } finally {
                 exchange.close();
             }
-        });
+        };
+        server.createContext("/v1/chat/completions", handler);
+        server.createContext("/utils/token_counter", handler);
         server.start();
         baseUrl = "http://127.0.0.1:" + server.getAddress().getPort() + "/v1";
     }
@@ -80,6 +82,24 @@ class LlmGatewayClientTest {
         assertEquals("Bearer test-key", auth.get());
         assertEquals("POST", method.get());
         assertEquals("application/json", contentType.get());
+    }
+
+    @Test void countsMessagesAndToolSchemasAndRejectsInvalidCounts() throws Exception {
+        var tools = new burmalda.tools.ToolRegistry(java.util.List.of(
+                new burmalda.tools.LoadSkillTool(new burmalda.skills.SkillRegistry())), json, telemetry());
+        var request = new LlmRequest("burmalda", request().messages(), false, tools.definitions(), 1500);
+        response = "{\"total_tokens\":42}";
+        assertEquals(42L, client().countTokens(request));
+        var payload = json.readTree(body.get());
+        assertEquals("burmalda", payload.path("model").asText());
+        assertEquals(json.valueToTree(request.messages()), payload.get("messages"));
+        assertEquals(json.valueToTree(request.tools()), payload.get("tools"));
+        assertEquals("Bearer test-key", auth.get());
+        assertEquals("POST", method.get());
+        for (String invalid : java.util.List.of("{}", "{\"total_tokens\":-1}", "{\"total_tokens\":\"5\"}")) {
+            response = invalid;
+            assertThrows(ResponseStatusException.class, () -> client().countTokens(request));
+        }
     }
 
     @Test void builderProducesIndependentSnapshots() {
