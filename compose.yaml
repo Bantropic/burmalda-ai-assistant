@@ -37,6 +37,7 @@ services:
     environment:
       LLM_BASE_URL: http://litellm:4000/v1
       LITELLM_MASTER_KEY: ${LITELLM_MASTER_KEY:?Set LITELLM_MASTER_KEY in .env (see README)}
+      LITELLM_MODEL: ${LITELLM_MODEL:-ollama_chat/qwen3.5:4b}
       LLM_MODEL: ${LLM_MODEL:-burmalda}
       LLM_TIMEOUT_SECONDS: ${LLM_TIMEOUT_SECONDS:-120}
       OBSERVABILITY_ENABLED: ${OBSERVABILITY_ENABLED:-false}

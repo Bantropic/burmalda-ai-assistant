@@ -67,7 +67,7 @@ class LlmGatewayClientTest {
     }
 
     private LlmGatewayClient client() {
-        return new LlmGatewayClient(json, baseUrl, "test-key", 1, telemetry());
+        return new LlmGatewayClient(json, baseUrl, "test-key", 1, "", telemetry());
     }
 
     private LlmRequest request() {
@@ -137,7 +137,7 @@ class LlmGatewayClientTest {
     }
 
     @Test void missingKeyDoesNotSendRequest() {
-        var client = new LlmGatewayClient(json, baseUrl, "", 1, telemetry());
+        var client = new LlmGatewayClient(json, baseUrl, "", 1, "", telemetry());
         var error = assertThrows(ResponseStatusException.class, () -> client.complete(request()));
         assertEquals(503, error.getStatusCode().value());
         assertNull(body.get());
