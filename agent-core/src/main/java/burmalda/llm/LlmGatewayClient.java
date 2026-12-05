@@ -23,17 +23,19 @@ public class LlmGatewayClient {
     private final URI tokenCounterEndpoint;
     private final String apiKey;
     private final Duration timeout;
+    private final String upstreamModel;
 
     @Autowired
     public LlmGatewayClient(ObjectMapper json,
             @Value("${llm.base-url}") String baseUrl,
             @Value("${llm.api-key}") String apiKey,
-            @Value("${llm.timeout-seconds}") long timeoutSeconds, AgentTelemetry telemetry) {
-        this(json, baseUrl, apiKey, timeoutSeconds, telemetry,
+            @Value("${llm.timeout-seconds}") long timeoutSeconds,
+            @Value("${LITELLM_MODEL:}") String upstreamModel, AgentTelemetry telemetry) {
+        this(json, baseUrl, apiKey, timeoutSeconds, upstreamModel, telemetry,
                 HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build());
     }
 
-    LlmGatewayClient(ObjectMapper json, String baseUrl, String apiKey, long timeoutSeconds,
+    LlmGatewayClient(ObjectMapper json, String baseUrl, String apiKey, long timeoutSeconds, String upstreamModel,
             AgentTelemetry telemetry, HttpClient http) {
         if (timeoutSeconds <= 0) throw new IllegalArgumentException("LLM timeout must be positive");
         this.telemetry = telemetry;
@@ -43,6 +45,7 @@ public class LlmGatewayClient {
                 + "/utils/token_counter");
         this.apiKey = apiKey;
         this.timeout = Duration.ofSeconds(timeoutSeconds);
+        this.upstreamModel = upstreamModel;
         this.http = http;
     }
 
@@ -53,22 +56,30 @@ public class LlmGatewayClient {
     private LlmResponse complete(LlmRequest request, AgentTelemetry.Observation observation) {
         try {
             String body = json.writeValueAsString(request);
-            observation.request(body);
-            var response = post(endpoint, body);
-            observation.number("http.response.status_code", response.statusCode());
-            observation.response(response.body());
-            if (response.statusCode() < 200 || response.statusCode() >= 300) {
-                throw new ResponseStatusException(BAD_GATEWAY,
-                        "LLM gateway returned HTTP " + response.statusCode());
+            observation.input(body, true);
+            observation.text("llm.model_name", request.model());
+            try {
+                var response = post(endpoint, body);
+                observation.number("http.response.status_code", response.statusCode());
+                var cost = response.headers().firstValue("x-litellm-response-cost");
+                observation.cost(cost.orElse(null), upstreamModel);
+                observation.response(response.body(), request.model(), upstreamModel);
+                if (response.statusCode() < 200 || response.statusCode() >= 300) {
+                    throw new ResponseStatusException(BAD_GATEWAY,
+                            "LLM gateway returned HTTP " + response.statusCode());
+                }
+                var result = json.readValue(response.body(), LlmResponse.class);
+                if (result == null || result.choices() == null || result.choices().isEmpty()
+                        || result.choices().get(0) == null || result.choices().get(0).message() == null
+                        || !"assistant".equals(result.choices().get(0).message().role())
+                        || !validChoice(result.choices().get(0))) {
+                    throw new ResponseStatusException(BAD_GATEWAY, "LLM gateway returned an incomplete or invalid answer");
+                }
+                return result;
+            } finally {
+                // Message and tool attributes can fill the span limit in long conversations.
+                observation.requestDetails(body);
             }
-            var result = json.readValue(response.body(), LlmResponse.class);
-            if (result == null || result.choices() == null || result.choices().isEmpty()
-                    || result.choices().get(0) == null || result.choices().get(0).message() == null
-                    || !"assistant".equals(result.choices().get(0).message().role())
-                    || !validChoice(result.choices().get(0))) {
-                throw new ResponseStatusException(BAD_GATEWAY, "LLM gateway returned an incomplete or invalid answer");
-            }
-            return result;
         } catch (JsonProcessingException exception) {
             throw new ResponseStatusException(BAD_GATEWAY, "Invalid LLM gateway JSON");
         }
