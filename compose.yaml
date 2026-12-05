@@ -48,8 +48,12 @@ services:
       AGENT_SAFETY_MARGIN: ${AGENT_SAFETY_MARGIN:-900}
       AGENT_MAX_TOOL_ROUNDS: ${AGENT_MAX_TOOL_ROUNDS:-8}
       AGENT_MAX_CALLS_PER_ROUND: ${AGENT_MAX_CALLS_PER_ROUND:-16}
+      MCP_SERVICE_URL: ${MCP_SERVICE_URL:-http://mcp-service:8080}
     depends_on:
-      - litellm
+      litellm:
+        condition: service_started
+      mcp-service:
+        condition: service_healthy
     restart: unless-stopped
 
   telegram:
@@ -83,6 +87,41 @@ services:
       retries: 3
       start_period: 10s
 
+  github-mcp:
+    image: ghcr.io/github/github-mcp-server:latest
+    command: [ "http" ]
+    environment:
+      GITHUB_PERSONAL_ACCESS_TOKEN: ${GITHUB_TOKEN}
+    ports:
+      - "127.0.0.1:3333:8082"
+    restart: unless-stopped
+
+  mcp-service:
+    build:
+      context: ./mcp-service
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    ports:
+      - "127.0.0.1:${MCP_PORT:-8081}:8080"
+    environment:
+      ASPNETCORE_URLS: http://+:8080
+      Mcp__GitHub__Url: http://github-mcp:8082/mcp
+      GitHub__Token: ${GITHUB_TOKEN}
+      Google__ClientId: ${GOOGLE_CLIENT_ID}
+      Google__ClientSecret: ${GOOGLE_CLIENT_SECRET}
+      Google__RefreshToken: ${GOOGLE_REFRESH_TOKEN}
+      MCP_TIMEOUT_SECONDS: ${MCP_TIMEOUT_SECONDS:-30}
+    depends_on:
+      github-mcp:
+        condition: service_started
+    healthcheck:
+      test: [ "CMD-SHELL", "curl -f http://localhost:8080/health || exit 1" ]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    restart: unless-stopped
+    
 # Сервисы из этого Compose-файла находятся в общей сети по умолчанию.
 # Nginx определяет адрес сервиса бэкенда при поступлении API-запроса.
 
