@@ -50,11 +50,12 @@ services:
       AGENT_MAX_TOOL_ROUNDS: ${AGENT_MAX_TOOL_ROUNDS:-8}
       AGENT_MAX_CALLS_PER_ROUND: ${AGENT_MAX_CALLS_PER_ROUND:-16}
       MCP_SERVICE_URL: ${MCP_SERVICE_URL:-http://mcp-service:8080}
+      MCP_TIMEOUT_SECONDS: ${MCP_TIMEOUT_SECONDS:-30}
     depends_on:
       litellm:
         condition: service_started
       mcp-service:
-        condition: service_healthy
+        condition: service_started
     restart: unless-stopped
 
   telegram:

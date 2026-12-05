@@ -48,11 +48,12 @@ public class AgentRunner {
 
     // Mutates the working context only; SessionService commits it after success.
     public String run(List<LlmMessage> context) {
+        var availableTools = tools.definitions();
         for (int round = 0; round <= maxToolRounds; round++) {
             var messages = new ArrayList<LlmMessage>();
             messages.add(new LlmMessage("system", systemPrompt));
             messages.addAll(context);
-            var request = new LlmRequest(model, messages, false, tools.definitions(), maxOutputTokens);
+            var request = new LlmRequest(model, messages, false, availableTools, maxOutputTokens);
             long inputTokens = gateway.countTokens(request);
             if (inputTokens > inputBudget)
                 throw new ContextWindowExceededException();
@@ -66,7 +67,7 @@ public class AgentRunner {
                 throw new ResponseStatusException(BAD_GATEWAY, "Agent tool call limit exceeded");
             context.add(new LlmMessage("assistant", answer.content(), answer.toolCalls(), null));
             for (var call : answer.toolCalls()) {
-                String result = tools.execute(call.function().name(), call.function().arguments(), call.id());
+                String result = tools.execute(call.function().name(), call.function().arguments(), call.id(), availableTools);
                 context.add(new LlmMessage("tool", result, null, call.id()));
             }
         }

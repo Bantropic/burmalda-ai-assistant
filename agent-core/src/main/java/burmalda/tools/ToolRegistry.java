@@ -6,6 +6,7 @@ import io.opentelemetry.api.trace.Span;
 import io.opentelemetry.api.trace.StatusCode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 import java.util.*;
 
@@ -15,10 +16,18 @@ public class ToolRegistry {
     private final List<ToolDefinition> definitions;
     private final ObjectMapper json;
     private final AgentTelemetry telemetry;
+    private final McpServiceClient mcp;
 
     public ToolRegistry(List<AgentTool<?>> discovered, ObjectMapper json, AgentTelemetry telemetry) {
+        this(discovered, json, telemetry, McpServiceClient.disabled());
+    }
+
+    @Autowired
+    public ToolRegistry(List<AgentTool<?>> discovered, ObjectMapper json, AgentTelemetry telemetry,
+                        McpServiceClient mcp) {
         this.json = json;
         this.telemetry = telemetry;
+        this.mcp = mcp;
         var definitions = new ArrayList<ToolDefinition>();
         for (var tool : discovered) {
             if (!tool.name().matches("[a-zA-Z0-9_-]{1,64}") || tool.description().isBlank())
@@ -34,29 +43,43 @@ public class ToolRegistry {
         this.definitions = List.copyOf(definitions);
     }
 
-    public List<ToolDefinition> definitions() { return definitions; }
+    public List<ToolDefinition> definitions() {
+        var available = new LinkedHashMap<String, ToolDefinition>();
+        definitions.forEach(tool -> available.put(tool.function().name(), tool));
+        mcp.definitions().forEach(tool -> available.putIfAbsent(tool.function().name(), tool));
+        return List.copyOf(available.values());
+    }
 
     public String execute(String name, String arguments) {
         return execute(name, arguments, null);
     }
 
     public String execute(String name, String arguments, String callId) {
+        return execute(name, arguments, callId, definitions);
+    }
+
+    public String execute(String name, String arguments, String callId, List<ToolDefinition> available) {
         return telemetry.observe("tool." + name, "TOOL", observation -> {
             observation.text("tool.name", name);
             observation.text("tool_call.id", callId);
             observation.text("tool.parameters", arguments);
             observation.input(arguments, true);
-            String result = executeInternal(name, arguments);
+            String result = executeInternal(name, arguments, available);
             observation.output(result, false);
             return result;
         });
     }
 
-    private String executeInternal(String name, String arguments) {
+    private String executeInternal(String name, String arguments, List<ToolDefinition> available) {
         var tool = tools.get(name);
-        if (tool == null) return error("Unknown tool: " + name);
+        if (tool == null && available.stream().noneMatch(definition -> definition.function().name().equals(name)))
+            return error("Unknown tool: " + name);
         try {
             var node = json.reader().with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).readTree(arguments);
+            if (tool == null) {
+                if (node == null || !node.isObject()) throw new IllegalArgumentException("Expected object");
+                return mcp.call(name, node.toString());
+            }
             validate(node, tool.parametersType());
             return invoke(tool, node);
         } catch (IllegalArgumentException | com.fasterxml.jackson.core.JsonProcessingException e) {
