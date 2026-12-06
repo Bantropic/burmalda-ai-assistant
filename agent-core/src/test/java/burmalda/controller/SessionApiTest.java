@@ -51,7 +51,7 @@ class SessionApiTest {
     }
 
     @Test void rejectsOversizeInputAndKeepsLastSuccessfulContext() throws Exception {
-        when(gateway.countTokens(any())).thenReturn(13984L, 13985L, 12L);
+        when(gateway.countTokens(any())).thenReturn(13984L, 13985L, 13985L, 12L);
         var path = "/sessions/" + createSession() + "/messages";
         for (String text : List.of("First", "Too long", "Next")) {
             mvc.perform(post(path).contentType("application/json")
@@ -81,6 +81,44 @@ class SessionApiTest {
         assertEquals(2L, counted.getValue().messages().stream().filter(m -> m.role().equals("tool")).count());
         verify(gateway).complete(counted.getAllValues().get(0));
         verify(gateway, times(1)).complete(any());
+    }
+
+    @Test void retriesFailedSummaryAndKeepsFullVisibleHistory() throws Exception {
+        var path = "/sessions/" + createSession() + "/messages";
+        // Full old conversation exceeds the budget once a third user message is present.
+        when(gateway.countTokens(any())).thenAnswer(invocation -> {
+            LlmRequest req = invocation.getArgument(0);
+            return req.tools().isEmpty() ? 50L : req.messages().size() >= 6 ? 15000L : 100L;
+        });
+        var summaries = new java.util.concurrent.atomic.AtomicInteger();
+        when(gateway.complete(any())).thenAnswer(invocation -> {
+            LlmRequest req = invocation.getArgument(0);
+            if (!req.tools().isEmpty()) return answer();
+            var data = json.readTree(req.messages().get(1).content());
+            assertEquals("First", data.at("/history/0/content").asText());
+            assertTrue(data.path("previousSummary").isNull());
+            if (summaries.getAndIncrement() == 0) throw new ResponseStatusException(BAD_GATEWAY, "Unavailable");
+            return new LlmResponse(List.of(new LlmResponse.Choice(
+                    new LlmResponse.AssistantMessage("assistant", "Saved facts"), "stop")));
+        });
+        for (String text : List.of("First", "Second"))
+            mvc.perform(post(path).contentType("application/json")
+                    .content(json.writeValueAsString(java.util.Map.of("content", text)))).andExpect(status().isOk());
+        var third = "{\"content\":\"Third\"}";
+        mvc.perform(post(path).contentType("application/json").content(third)).andExpect(status().isBadGateway());
+        mvc.perform(get(path)).andExpect(jsonPath("$.length()").value(4));
+        mvc.perform(post(path).contentType("application/json").content(third)).andExpect(status().isOk());
+        mvc.perform(get(path)).andExpect(jsonPath("$.length()").value(6))
+                .andExpect(jsonPath("$[0].content").value("First"));
+        doReturn(100L).when(gateway).countTokens(any());
+        mvc.perform(post(path).contentType("application/json").content("{\"content\":\"Next\"}")).andExpect(status().isOk());
+        var sent = org.mockito.ArgumentCaptor.forClass(LlmRequest.class);
+        verify(gateway, atLeastOnce()).complete(sent.capture());
+        var last = sent.getValue().messages();
+        assertTrue(last.get(1).content().contains("Saved facts"));
+        assertEquals(List.of("Second", "Привет от модели", "Third", "Привет от модели", "Next"),
+                last.stream().skip(2).map(LlmMessage::content).toList());
+        assertEquals(2, summaries.get());
     }
 
     @Test void conversationAndIsolation() throws Exception {
