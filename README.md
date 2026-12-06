@@ -210,7 +210,10 @@ public class EchoTool implements AgentTool<EchoTool.Params> {
 или ошибки модели. По умолчанию разрешены 8 раундов вызовов и до 16 тулзов за раунд;
 настройки — `AGENT_MAX_TOOL_ROUNDS` и `AGENT_MAX_CALLS_PER_ROUND` в `.env`.
 Операции ввода-вывода внутри новых тулзов должны иметь собственные таймауты.
-MCP пока не подключён.
+Ядро загружает список инструментов из `GET /tools` сервиса MCP перед каждым ходом
+и делегирует вызовы через `POST /tools/call`. При недоступности каталога чат
+продолжает работать со встроенными инструментами. Для запуска ядра вне Docker
+задайте `MCP_SERVICE_URL=http://localhost:8081` при стандартном порте сервиса.
 
 Контекст модели сохраняет вызовы и результаты инструментов между сообщениями.
 Клиенты получают только сообщения пользователя и итоговые ответы. При ошибке всего
@@ -232,6 +235,16 @@ docker compose --profile observability --profile telegram up --build -d
 По `session.id` можно найти все ходы одного чата. Экспорт идёт в фоне, поэтому
 завершённые операции появляются с небольшой задержкой.
 
+Расход токенов за период виден в **Dashboards** → `burmalda` → **Token usage**.
+График показывает входные и выходные токены из `usage` ответа LiteLLM.
+Откройте `llm.chat`, чтобы посмотреть расход одного вызова, `agent.turn` — чтобы
+увидеть сумму по вызовам модели за одно сообщение, или **Sessions** — расход по чату.
+Агрегаты используют новые трейсы с заполненным `usage`.
+
+В атрибуте `llm.cost.total` хранится стоимость API-вызова в USD из заголовка
+`x-litellm-response-cost`. Для локальной Ollama при отсутствии цены от шлюза
+записывается `0`. График **Cost** в Phoenix использует оценку по его каталогу цен.
+
 В трассировке сохраняются тексты пользователя, системный промпт, история, схемы
 инструментов, загруженные скиллы, аргументы/результаты тулзов, JSON ответов шлюза
 и `reasoning_content`, если оно пришло. Вызовы связаны через `tool_call.id`.
@@ -251,4 +264,51 @@ JSON в обрезанном поле может быть неполным. Пр
 ```sh
 docker compose up --build --force-recreate --no-deps -d backend
 docker compose --profile observability stop phoenix
+```
+
+## Дополнения в .env  
+Зайди в Google Cloud Console https://console.cloud.google.com/?spm=a2ty_o01.29997173.0.0.789cc921FuYptF
+Создай новый проект (или выбери существующий)  
+Включи API:  
+Google Calendar API  
+Google Sheets API  
+Перейди в Credentials -> Create Credentials -> OAuth client ID  
+Тип приложения: Desktop app  
+Скопируй Client ID и Client Secret в .env  
+
+В https://console.cloud.google.com/apis/credentials/consent
+Audience -> Add Test User
+
+Получить refresh token  
+`curl -X POST https://oauth2.googleapis.com/token \
+  -d client_id=YOUR_CLIENT_ID \
+  -d client_secret=YOUR_CLIENT_SECRET \
+  -d code=AUTHORIZATION_CODE \
+  -d grant_type=authorization_code \
+  -d redirect_uri=urn:ietf:wg:oauth:2.0:oob`  
+```sh
+$body = @{
+client_id     = "YOUR_CLIENT_ID"
+client_secret = "YOUR_CLIENT_SECRET"
+code          = "AUTHORIZATION_CODE"
+grant_type    = "authorization_code"
+redirect_uri  = "urn:ietf:wg:oauth:2.0:oob"
+}
+
+Invoke-RestMethod -Uri "https://oauth2.googleapis.com/token" `
+                  -Method Post `
+-Body $body
+```
+
+Authorization id получать в https://accounts.google.com/o/oauth2/v2/auth?client_id=CLIENT_ID&redirect_uri=urn:ietf:wg:oauth:2.0:oob&response_type=code&scope=https://www.googleapis.com/auth/calendar%20https://www.googleapis.com/auth/spreadsheets&access_type=offline&prompt=consent
+
+
+Из корня проекта  
+`git clone https://github.com/Raleose/ozon-customer-mcp.git ./ozon-customer-mcp`  
+  
+Собрать образ  
+```sh
+cd ./ozon-customer-mcp  
+docker build -t ozon-customer-mcp:latest .  
+cd ..  
 ```

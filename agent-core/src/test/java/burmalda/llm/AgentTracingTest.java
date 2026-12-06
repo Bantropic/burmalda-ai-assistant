@@ -20,6 +20,7 @@ import io.opentelemetry.api.trace.StatusCode;
 import io.opentelemetry.sdk.OpenTelemetrySdk;
 import io.opentelemetry.sdk.testing.exporter.InMemorySpanExporter;
 import io.opentelemetry.sdk.trace.SdkTracerProvider;
+import io.opentelemetry.sdk.trace.SpanLimits;
 import io.opentelemetry.sdk.trace.data.SpanData;
 import io.opentelemetry.sdk.trace.export.SimpleSpanProcessor;
 import org.junit.jupiter.api.*;
@@ -37,11 +38,12 @@ class AgentTracingTest {
     private HttpClient http;
     private final Queue<String> replies = new ConcurrentLinkedQueue<>();
     private final List<String> requests = new CopyOnWriteArrayList<>();
+    private HttpHeaders completionHeaders = HttpHeaders.of(Map.of(), (name, value) -> true);
     private volatile int status = 200;
     private volatile boolean block;
 
     private static final String ANSWER = """
-            {"model":"qwen","usage":{"total_tokens":42},"choices":[{"finish_reason":"stop",
+            {"model":"qwen","usage":{"prompt_tokens":31,"completion_tokens":11,"total_tokens":42},"choices":[{"finish_reason":"stop",
             "message":{"role":"assistant","content":"Done","reasoning_content":"Some reasoning"}}]}
             """;
 
@@ -78,6 +80,7 @@ class AgentTracingTest {
                     HttpResponse<String> response = mock(HttpResponse.class);
                     when(response.statusCode()).thenReturn(status);
                     when(response.body()).thenReturn(body == null ? ANSWER : body);
+                    when(response.headers()).thenReturn(completionHeaders);
                     return response;
                 });
     }
@@ -87,13 +90,22 @@ class AgentTracingTest {
     private SessionService service(AgentTelemetry tracing) throws Exception {
         var skills = new SkillRegistry();
         var tools = new ToolRegistry(List.of(new LoadSkillTool(skills)), json, tracing);
-        var gateway = new LlmGatewayClient(json, "http://gateway.test",
-                "secret-api-key", 1, tracing, http);
+        var gateway = gateway(tracing, "");
         return new SessionService(new AgentRunner(gateway, tools, skills, "burmalda", 2, 4, 16384, 1500, 900), tracing);
+    }
+
+    private LlmGatewayClient gateway(AgentTelemetry tracing, String upstreamModel) {
+        return new LlmGatewayClient(json, "http://gateway.test", "secret-api-key", 1, upstreamModel, tracing, http);
     }
 
     private static String attr(SpanData span, String name) {
         return span.getAttributes().get(AttributeKey.stringKey(name));
+    }
+    private static Long tokens(SpanData span, String type) {
+        return span.getAttributes().get(AttributeKey.longKey("llm.token_count." + type));
+    }
+    private static Double cost(SpanData span) {
+        return span.getAttributes().get(AttributeKey.doubleKey("llm.cost.total"));
     }
     private SpanData named(String name) {
         return exporter.getFinishedSpanItems().stream().filter(s -> s.getName().equals(name)).findFirst().orElseThrow();
@@ -101,7 +113,8 @@ class AgentTracingTest {
 
     @Test void capturesFullTurnWithSkillToolErrorAndReasoning() throws Exception {
         replies.add("""
-                {"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","content":null,
+                {"usage":{"prompt_tokens":18,"completion_tokens":5,"total_tokens":23},
+                "choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","content":null,
                 "tool_calls":[{"id":"c1","type":"function","function":{"name":"load_skill","arguments":"{\\"id\\":\\"study-quiz\\"}"}},
                 {"id":"c2","type":"function","function":{"name":"missing","arguments":"{}"}}]}}]}
                 """);
@@ -124,6 +137,13 @@ class AgentTracingTest {
         assertTrue(attr(named("tool.load_skill"), "output.value").contains("задавай по одному"));
         assertEquals(StatusCode.ERROR, named("tool.missing").getStatus().getStatusCode());
         var llm = spans.stream().filter(s -> s.getName().equals("llm.chat")).toList();
+        assertEquals(18L, tokens(llm.get(0), "prompt"));
+        assertEquals(5L, tokens(llm.get(0), "completion"));
+        assertEquals(23L, tokens(llm.get(0), "total"));
+        assertEquals(31L, tokens(llm.get(1), "prompt"));
+        assertEquals(11L, tokens(llm.get(1), "completion"));
+        assertEquals(42L, tokens(llm.get(1), "total"));
+        assertNull(tokens(turn, "total"));
         assertEquals(requests.get(0), attr(llm.get(0), "input.value"));
         assertEquals(requests.get(1), attr(llm.get(1), "input.value"));
         assertEquals(ANSWER, attr(llm.get(1), "output.value"));
@@ -135,6 +155,45 @@ class AgentTracingTest {
         service.sendMessage(session, "Next");
         assertFalse(requests.get(2).contains("Some reasoning"));
         assertFalse(Span.current().getSpanContext().isValid());
+    }
+
+    @Test void keepsTokenCountsAndGatewayCostWhenRequestDetailsFillSpan() {
+        completionHeaders = HttpHeaders.of(Map.of("x-litellm-response-cost", List.of("0.000214")), (name, value) -> true);
+        try (var limited = OpenTelemetrySdk.builder().setTracerProvider(SdkTracerProvider.builder()
+                .setSpanLimits(SpanLimits.builder().setMaxNumberOfAttributes(24).build())
+                .addSpanProcessor(SimpleSpanProcessor.create(exporter)).build()).build()) {
+            var tracing = new AgentTelemetry(limited, json, 262144);
+            var request = new LlmRequestBuilder("burmalda");
+            for (int i = 0; i < 30; i++) request.addMessage("user", "Message " + i);
+            var response = gateway(tracing, "").complete(request.build());
+            assertEquals("Done", response.choices().get(0).message().content());
+            var llm = named("llm.chat");
+            assertEquals(31L, tokens(llm, "prompt"));
+            assertEquals(11L, tokens(llm, "completion"));
+            assertEquals(42L, tokens(llm, "total"));
+            assertEquals(0.000214, cost(llm));
+            assertTrue(attr(llm, "input.value").contains("Message 29"));
+            assertNull(attr(llm, "llm.input_messages.29.message.content"));
+        }
+    }
+
+    @Test void recordsLocalCostAndKeepsUnknownUsageFieldsEmpty() {
+        replies.add(ANSWER.replace("\"qwen\"", "\"burmalda\"").replace(
+                "\"prompt_tokens\":31,\"completion_tokens\":11,\"total_tokens\":42",
+                "\"prompt_tokens\":-1,\"completion_tokens\":0,\"total_tokens\":\"42\""));
+        var request = new LlmRequestBuilder("burmalda").addMessage("user", "Hi").build();
+        gateway(telemetry, "ollama_chat/qwen3.5:4b").complete(request);
+        var llm = named("llm.chat");
+        assertEquals("ollama_chat/qwen3.5:4b", attr(llm, "llm.response.model_name"));
+        assertEquals(0.0, cost(llm));
+        assertNull(tokens(llm, "prompt"));
+        assertEquals(0L, tokens(llm, "completion"));
+        assertNull(tokens(llm, "total"));
+
+        exporter.reset();
+        completionHeaders = HttpHeaders.of(Map.of("x-litellm-response-cost", List.of("NaN")), (name, value) -> true);
+        gateway(telemetry, "").complete(request);
+        assertNull(cost(named("llm.chat")));
     }
 
     @Test void errorsKeepRawResponseAndMarkBothSpans() throws Exception {
@@ -151,9 +210,13 @@ class AgentTracingTest {
         }
         exporter.reset();
         status = 503;
+        replies.add("{\"error\":\"Model unavailable\"}");
         var service = service(telemetry);
         assertThrows(ResponseStatusException.class, () -> service.sendMessage(service.createSession().id(), "Hi"));
-        assertEquals(503L, named("llm.chat").getAttributes().get(AttributeKey.longKey("http.response.status_code")));
+        var llm = named("llm.chat");
+        assertEquals(503L, llm.getAttributes().get(AttributeKey.longKey("http.response.status_code")));
+        assertNull(tokens(llm, "total"));
+        assertNull(cost(llm));
     }
 
     @Test void timeoutClosesTraceAndSessionCanRecover() throws Exception {

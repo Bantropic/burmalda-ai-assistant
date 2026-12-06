@@ -6,6 +6,7 @@ import io.opentelemetry.api.OpenTelemetry;
 import io.opentelemetry.api.trace.*;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
+import java.math.BigDecimal;
 import java.util.function.Function;
 
 @Component
@@ -62,34 +63,66 @@ public class AgentTelemetry {
             text("output.value", value);
         }
 
+        public void cost(String reportedCost, String upstreamModel) {
+            if (!span.isRecording()) return;
+            if (reportedCost != null) {
+                try {
+                    var amount = new BigDecimal(reportedCost.strip());
+                    double usd = amount.doubleValue();
+                    if (amount.signum() >= 0 && Double.isFinite(usd)) {
+                        span.setAttribute("llm.cost.total", usd);
+                        return;
+                    }
+                } catch (NumberFormatException ignored) {
+                    // Treat an invalid price as unavailable.
+                }
+            }
+            if (upstreamModel.startsWith("ollama_chat/") || upstreamModel.startsWith("ollama/")) {
+                span.setAttribute("llm.cost.total", 0.0);
+            }
+        }
+
         // Read a separate tree so provider-specific fields survive DTO deserialization.
-        public void response(String body) {
+        public void response(String body, String modelAlias, String upstreamModel) {
             output(body, true);
             if (!span.isRecording()) return;
             try {
                 var root = json.readTree(body);
                 if (root == null) return;
+                var usage = root.path("usage");
+                tokenCount("llm.token_count.prompt", usage.path("prompt_tokens"));
+                tokenCount("llm.token_count.completion", usage.path("completion_tokens"));
+                tokenCount("llm.token_count.total", usage.path("total_tokens"));
+
+                String model = root.path("model").textValue();
+                text("llm.response.model", model);
+                if (!upstreamModel.isBlank() && (model == null || modelAlias.equals(model))) {
+                    model = upstreamModel;
+                }
+                text("llm.response.model_name", model);
                 var choice = root.path("choices").path(0);
                 text("llm.finish_reason", choice.path("finish_reason").textValue());
-                text("llm.response.model", root.path("model").textValue());
                 message("llm.output_messages.0", choice.path("message"));
                 text("llm.reasoning_content", choice.path("message").path("reasoning_content").textValue());
             } catch (Exception ignored) {
                 // The gateway validates the response; telemetry must not change its behavior.
             }
         }
-        public void request(String body) {
-            input(body, true);
+        public void requestDetails(String body) {
             if (!span.isRecording()) return;
             try {
                 var root = json.readTree(body);
-                text("llm.model_name", root.path("model").textValue());
                 int i = 0;
                 for (var message : root.path("messages")) message("llm.input_messages." + i++, message);
                 i = 0;
                 for (var tool : root.path("tools")) text("llm.tools." + i++ + ".tool.json_schema", tool.toString());
             } catch (Exception ignored) {
                 // Request serialization is owned by the gateway client.
+            }
+        }
+        private void tokenCount(String key, JsonNode value) {
+            if (value.isIntegralNumber() && value.canConvertToLong() && value.longValue() >= 0) {
+                number(key, value.longValue());
             }
         }
         private void message(String prefix, JsonNode message) {
