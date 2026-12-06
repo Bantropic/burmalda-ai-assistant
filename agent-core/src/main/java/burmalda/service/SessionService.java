@@ -52,13 +52,12 @@ public class SessionService {
                 observation.text("session.id", id);
                 observation.text("burmalda.message_id", userMessage.id());
                 observation.input(content, false);
-                var context = new ArrayList<>(chat.context);
-                context.add(new LlmMessage("user", content));
+                var context = new ConversationContext(chat.context);
+                context.history.add(new LlmMessage("user", content));
                 Message answer;
                 try {
                     answer = Message.create("assistant", agent.run(context));
-                    chat.context.clear();
-                    chat.context.addAll(context);
+                    chat.context = context;
                 } catch (ContextWindowExceededException overflow) {
                     answer = Message.create("assistant", overflow.getMessage());
                 }
@@ -82,7 +81,7 @@ public class SessionService {
     private static class Chat {
         final Session session;
         final List<Message> messages = new ArrayList<>();
-        final List<LlmMessage> context = new ArrayList<>();
+        ConversationContext context = new ConversationContext();
         final AtomicBoolean busy = new AtomicBoolean();
 
         Chat(Session session) {

@@ -16,12 +16,10 @@ import static org.springframework.http.HttpStatus.BAD_GATEWAY;
 public class AgentRunner {
     private final LlmGatewayClient gateway;
     private final ToolRegistry tools;
-    private final String model;
     private final String systemPrompt;
     private final int maxToolRounds;
     private final int maxCallsPerRound;
-    private final int inputBudget;
-    private final int maxOutputTokens;
+    private final ContextCompactor compactor;
 
     public AgentRunner(LlmGatewayClient gateway, ToolRegistry tools, SkillRegistry skills,
                        @Value("${llm.model}") String model,
@@ -33,13 +31,12 @@ public class AgentRunner {
         if (maxToolRounds < 1 || maxCallsPerRound < 1) throw new IllegalArgumentException("Agent limits must be positive");
         this.gateway = gateway;
         this.tools = tools;
-        this.model = model;
         this.maxToolRounds = maxToolRounds;
         this.maxCallsPerRound = maxCallsPerRound;
         if (maxOutputTokens <= 0 || safetyMargin < 0 || contextWindow <= (long) maxOutputTokens + safetyMargin)
             throw new IllegalArgumentException("Invalid context window, output limit or safety margin");
-        this.inputBudget = contextWindow - maxOutputTokens - safetyMargin;
-        this.maxOutputTokens = maxOutputTokens;
+        this.compactor = new ContextCompactor(gateway, model, skills.load("context-compaction"),
+                contextWindow - maxOutputTokens - safetyMargin, maxOutputTokens);
         String prompt = new ClassPathResource("prompts/AGENTS.md")
                 .getContentAsString(StandardCharsets.UTF_8).strip();
         if (prompt.isBlank()) throw new IllegalStateException("System prompt is required");
@@ -47,28 +44,22 @@ public class AgentRunner {
     }
 
     // Mutates the working context only; SessionService commits it after success.
-    public String run(List<LlmMessage> context) {
-        var availableTools = tools.definitions();
+    String run(ConversationContext context) {
+        int currentTurn = context.history.size() - 1;
         for (int round = 0; round <= maxToolRounds; round++) {
-            var messages = new ArrayList<LlmMessage>();
-            messages.add(new LlmMessage("system", systemPrompt));
-            messages.addAll(context);
-            var request = new LlmRequest(model, messages, false, availableTools, maxOutputTokens);
-            long inputTokens = gateway.countTokens(request);
-            if (inputTokens > inputBudget)
-                throw new ContextWindowExceededException();
+            var request = compactor.prepare(context, currentTurn, systemPrompt, tools.definitions());
             var response = gateway.complete(request);
             var answer = response.choices().get(0).message();
             if (!answer.hasToolCalls()) {
-                context.add(new LlmMessage("assistant", answer.content()));
+                context.history.add(new LlmMessage("assistant", answer.content()));
                 return answer.content();
             }
             if (round == maxToolRounds || answer.toolCalls().size() > maxCallsPerRound)
                 throw new ResponseStatusException(BAD_GATEWAY, "Agent tool call limit exceeded");
-            context.add(new LlmMessage("assistant", answer.content(), answer.toolCalls(), null));
+            context.history.add(new LlmMessage("assistant", answer.content(), answer.toolCalls(), null));
             for (var call : answer.toolCalls()) {
-                String result = tools.execute(call.function().name(), call.function().arguments(), call.id(), availableTools);
-                context.add(new LlmMessage("tool", result, null, call.id()));
+                String result = tools.execute(call.function().name(), call.function().arguments(), call.id());
+                context.history.add(new LlmMessage("tool", result, null, call.id()));
             }
         }
         throw new IllegalStateException("Unreachable agent state");
